@@ -85,6 +85,11 @@
   /* ---------- top bar ---------- */
   .top { color: var(--ink); padding: max(14px, env(safe-area-inset-top)) 0 10px; }
   body:not([data-tab="planner"]) .top { margin-bottom: 14px; }
+  /* Desktop app with Window Controls Overlay: keep the header clear of the window buttons and let it drag the window. */
+  @media (display-mode: window-controls-overlay) {
+    .top { padding-top: max(14px, env(titlebar-area-height, 0px)); padding-left: env(titlebar-area-x, 0px); padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)); app-region: drag; -webkit-app-region: drag; }
+    .top button, .top a { app-region: no-drag; -webkit-app-region: no-drag; }
+  }
   .top .wrap { display: flex; align-items: center; justify-content: space-between; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -0.01em; }
   .brand svg { width: 30px; height: 21px; filter: drop-shadow(0 2px 6px rgba(234,182,84,0.45)); }
@@ -476,6 +481,8 @@ const ui = {
   calM: today().getMonth(),
   filter: 'all',
 };
+// App shortcuts open a section directly, e.g. ./?tab=calendar
+{ const t = new URLSearchParams(location.search).get('tab'); if (['planner', 'calendar', 'spends', 'cards'].includes(t)) ui.tab = t; }
 
 function freshState() {
   return { cards: DEFAULT_CARDS.map(c => ({ ...c })), purchases: [], paid: {} };
@@ -1357,7 +1364,35 @@ installBtn.addEventListener('click', async () => {
 });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  window.addEventListener('load', async () => {
+    try {
+      const reg = await navigator.serviceWorker.register('sw.js');
+      // Installed app: keep the offline copy fresh roughly once a day (Chromium only; silently skipped elsewhere).
+      if (isStandalone() && 'periodicSync' in reg) {
+        const perm = await navigator.permissions.query({ name: 'periodic-background-sync' }).catch(() => null);
+        if (perm && perm.state === 'granted') await reg.periodicSync.register('refresh-app', { minInterval: 24 * 60 * 60 * 1000 });
+      }
+    } catch (e) {}
+  });
+}
+
+// Opening a backup .json with Card Float from the file manager (manifest file_handlers).
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(async params => {
+    if (params.files && params.files.length) importData(await params.files[0].getFile());
+  });
+}
+
+// A backup shared to Card Float from the OS share sheet (manifest share_target): the service worker parks it in a cache.
+if (new URLSearchParams(location.search).has('shared') && 'caches' in window) {
+  caches.open('cardfloat-share').then(async c => {
+    const res = await c.match('shared-file');
+    if (!res) return;
+    await c.delete('shared-file');
+    const blob = await res.blob();
+    importData(new File([blob], 'shared.json', { type: 'application/json' }));
+  }).catch(() => {});
+  history.replaceState(null, '', location.pathname);
 }
 
 render();
